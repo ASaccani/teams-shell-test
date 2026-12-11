@@ -166,10 +166,12 @@ async function getDashboard(token) {
 
 // ---- 4. Visualizzazione ----
 // Tre metodi in sequenza; si passa al successivo se la dashboard non dà segni di vita.
-//  1. srcdoc  : il contenuto viene dato al riquadro come testo
-//  2. write   : il contenuto viene scritto direttamente dentro il riquadro (nessuna navigazione)
+//  1. write   : il contenuto viene scritto direttamente dentro il riquadro (nessuna navigazione).
+//               È l'unico metodo "a riquadro" che Teams su iPhone accetta (verificato 11/12/2026:
+//               srcdoc e Blob URL vengono bloccati, il riquadro resta su about:blank).
+//  2. srcdoc  : il contenuto viene dato al riquadro come testo
 //  3. top     : la dashboard sostituisce la paginetta stessa (nessun riquadro)
-const METHODS = ["srcdoc", "write", "top"];
+const METHODS = ["write", "srcdoc", "top"];
 let attempt = 0, shown = false, seen = {};
 
 // Chiamata dalla dashboard stessa (piccola sonda inserita in testa alla pagina)
@@ -250,7 +252,7 @@ function show(html) {
 
 // ---- Avvio ----
 (async function main() {
-  log("Paginetta v3 caricata — " + navigator.userAgent);
+  log("Paginetta v4 caricata — " + navigator.userAgent);
   let ctx, token, dash;
   try { ctx = await initTeams(); }
   catch (e) { return fail("questa pagina va aperta dall'app in Teams", e); }
