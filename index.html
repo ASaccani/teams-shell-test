@@ -6,14 +6,14 @@
 <title>Teams Shell Test</title>
 <style>
   html, body { margin: 0; height: 100%; background: #fff; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
-  #splash { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; color: #333; padding: 24px; text-align: center; }
+  #splash { position: fixed; inset: 0; z-index: 5; background: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; color: #333; padding: 24px; text-align: center; }
   .spin { width: 38px; height: 38px; border: 4px solid #e6e6e6; border-top-color: #1F4E79; border-radius: 50%; animation: s .9s linear infinite; }
   @keyframes s { to { transform: rotate(360deg); } }
   #msg { font-size: 16px; max-width: 420px; line-height: 1.4; }
   #actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
   #actions button { font-size: 16px; padding: 12px 18px; border-radius: 8px; border: 1px solid #1F4E79; background: #1F4E79; color: #fff; }
   #actions button.sec { background: #fff; color: #1F4E79; }
-  #frame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: none; }
+  #frame { position: fixed; inset: 0; z-index: 1; width: 100%; height: 100%; border: 0; display: block; background: #fff; }
   #diagBtn { position: fixed; right: 10px; bottom: 10px; z-index: 11; width: 34px; height: 34px; border-radius: 50%; border: 0; background: rgba(0,0,0,.55); color: #fff; font: bold 16px serif; }
   #diag { position: fixed; left: 0; right: 0; bottom: 0; max-height: 55%; overflow: auto; margin: 0; padding: 12px 12px 52px; background: #111; color: #7CFC7C; font: 12px/1.45 Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; display: none; z-index: 10; }
 </style>
@@ -45,9 +45,11 @@ const SITE_URL = "https://" + CFG.siteHost + CFG.sitePath;
 // ---- Diagnostica a schermo ----
 const T0 = performance.now();
 const $ = id => document.getElementById(id);
+const LOG = [];
 function log(text) {
   const line = "+" + ((performance.now() - T0) / 1000).toFixed(2) + "s  " + text;
-  $("diag").textContent += line + "\n";
+  LOG.push(line);
+  const d = $("diag"); if (d) d.textContent += line + "\n";
   try { console.log(line); } catch (e) {}
 }
 $("diagBtn").onclick = () => { const d = $("diag"); d.style.display = d.style.display === "block" ? "none" : "block"; };
@@ -163,33 +165,92 @@ async function getDashboard(token) {
 }
 
 // ---- 4. Visualizzazione ----
-// srcdoc come metodo principale (funziona su iOS); Blob URL come riserva.
-function show(html) {
-  const frame = $("frame");
-  let done = false;
-  frame.onload = () => {
-    if (done || !frame.getAttribute("data-method")) return;
-    done = true;
-    $("splash").style.display = "none";
-    frame.style.display = "block";
-    log("DASHBOARD VISUALIZZATA (" + frame.getAttribute("data-method") + ") — totale " + ((performance.now() - T0) / 1000).toFixed(2) + "s");
-  };
-  frame.setAttribute("data-method", "srcdoc");
-  log("Visualizzazione con srcdoc…");
-  frame.srcdoc = html;
+// Tre metodi in sequenza; si passa al successivo se la dashboard non dà segni di vita.
+//  1. srcdoc  : il contenuto viene dato al riquadro come testo
+//  2. write   : il contenuto viene scritto direttamente dentro il riquadro (nessuna navigazione)
+//  3. top     : la dashboard sostituisce la paginetta stessa (nessun riquadro)
+const METHODS = ["srcdoc", "write", "top"];
+let attempt = 0, shown = false, seen = {};
+
+// Chiamata dalla dashboard stessa (piccola sonda inserita in testa alla pagina)
+window.__shellProbe = function (id, name) {
+  if (id !== attempt || seen[name]) return;
+  seen[name] = true;
+  log("  segnale dalla dashboard: " + name);
+  if (name === "dom" || name === "load") reveal();
+  if (name === "body") setTimeout(reveal, 3000);
+};
+function reveal() {
+  if (shown) return;
+  shown = true;
+  const s = $("splash"); if (s) s.style.display = "none";
+  log("DASHBOARD VISUALIZZATA (metodo " + METHODS[attempt - 1] + ") — totale " + ((performance.now() - T0) / 1000).toFixed(2) + "s");
+}
+function instrument(html, id) {
+  const probe = '<script>(function(){var p=function(n){try{parent.__shellProbe(' + id + ',n)}catch(e){}};p("start");' +
+    'var t=setInterval(function(){if(document.body){clearInterval(t);p("body")}},50);' +
+    'document.addEventListener("DOMContentLoaded",function(){p("dom")});' +
+    'window.addEventListener("load",function(){p("load")});' +
+    'window.addEventListener("error",function(e){p("errore: "+(e.message||(e.target&&(e.target.src||e.target.href))||"?"))},true);' +
+    '})()<\/script>';
+  const m = html.match(/<head[^>]*>/i);
+  return m ? html.replace(m[0], () => m[0] + probe) : probe + html;
+}
+function newFrame() {
+  const f = document.createElement("iframe");
+  f.id = "frame"; f.title = "Dashboard";
+  $("frame").replaceWith(f);
+  return f;
+}
+function frameState() {
+  try {
+    const f = $("frame"), d = f.contentDocument;
+    const last = d.scripts.length ? d.scripts[d.scripts.length - 1].src : "";
+    return "riquadro: " + f.contentWindow.location.href + ", stato " + d.readyState + (last ? ", ultimo script: " + last : "");
+  } catch (e) { return "riquadro non leggibile: " + e.message; }
+}
+function tryMethod(html, i) {
+  attempt = i + 1; seen = {};
+  const m = METHODS[i], page = instrument(html, attempt);
+  log("Visualizzazione: metodo " + m);
+  try {
+    if (m === "srcdoc") { newFrame().srcdoc = page; }
+    else if (m === "write") { const d = newFrame().contentDocument; d.open(); d.write(page); d.close(); }
+    else { return topWrite(page); }
+  } catch (e) { log("  metodo " + m + " — errore: " + e.message); return tryMethod(html, i + 1); }
   setTimeout(() => {
-    if (done) return;
-    log("srcdoc non ha completato in 8s — provo Blob URL");
-    frame.setAttribute("data-method", "blob");
-    frame.removeAttribute("srcdoc");
-    frame.src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
-    setTimeout(() => { if (!done) fail("la dashboard non si è aperta a schermo"); }, 8000);
-  }, 8000);
+    if (attempt !== i + 1 || shown) return;
+    if (seen.start) {   // la dashboard è partita ma è ferma: non è un problema del metodo
+      log("  partita ma FERMA su una risorsa esterna — " + frameState());
+      const sp = $("splash"); if (sp) sp.style.display = "none";
+      return;
+    }
+    log("  nessun segnale in 5s — " + frameState());
+    tryMethod(html, i + 1);
+  }, 5000);
+}
+function topWrite(page) {
+  document.open(); document.write(page); document.close();
+  const addDiag = () => {
+    if (!document.body) return setTimeout(addDiag, 100);
+    const pre = document.createElement("pre"); pre.id = "diag";
+    pre.style.cssText = "position:fixed;left:0;right:0;bottom:0;max-height:55%;overflow:auto;margin:0;padding:12px 12px 52px;background:#111;color:#7CFC7C;font:12px/1.45 Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all;display:none;z-index:99998";
+    pre.textContent = LOG.join("\n") + "\n";
+    const btn = document.createElement("button"); btn.textContent = "i";
+    btn.style.cssText = "position:fixed;right:10px;bottom:10px;z-index:99999;width:34px;height:34px;border-radius:50%;border:0;background:rgba(0,0,0,.55);color:#fff;font:bold 16px serif";
+    btn.onclick = () => { pre.style.display = pre.style.display === "block" ? "none" : "block"; };
+    document.body.append(pre, btn);
+  };
+  addDiag();
+}
+function show(html) {
+  const forced = METHODS.indexOf(new URLSearchParams(location.search).get("m"));
+  tryMethod(html, forced >= 0 ? forced : 0);
 }
 
 // ---- Avvio ----
 (async function main() {
-  log("Paginetta v2 caricata — " + navigator.userAgent);
+  log("Paginetta v3 caricata — " + navigator.userAgent);
   let ctx, token, dash;
   try { ctx = await initTeams(); }
   catch (e) { return fail("questa pagina va aperta dall'app in Teams", e); }
