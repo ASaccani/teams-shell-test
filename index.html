@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Teams Shell Test</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fff; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #splash { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; color: #333; padding: 24px; text-align: center; }
+  .spin { width: 38px; height: 38px; border: 4px solid #e6e6e6; border-top-color: #1F4E79; border-radius: 50%; animation: s .9s linear infinite; }
+  @keyframes s { to { transform: rotate(360deg); } }
+  #msg { font-size: 16px; max-width: 420px; line-height: 1.4; }
+  #actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  #actions button { font-size: 16px; padding: 12px 18px; border-radius: 8px; border: 1px solid #1F4E79; background: #1F4E79; color: #fff; }
+  #actions button.sec { background: #fff; color: #1F4E79; }
+  #frame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: none; }
+  #diagBtn { position: fixed; right: 10px; bottom: 10px; z-index: 11; width: 34px; height: 34px; border-radius: 50%; border: 0; background: rgba(0,0,0,.55); color: #fff; font: bold 16px serif; }
+  #diag { position: fixed; left: 0; right: 0; bottom: 0; max-height: 55%; overflow: auto; margin: 0; padding: 12px 12px 52px; background: #111; color: #7CFC7C; font: 12px/1.45 Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; display: none; z-index: 10; }
+</style>
+</head>
+<body>
+<div id="splash">
+  <div class="spin" id="spin"></div>
+  <div id="msg">Caricamento dashboard…</div>
+  <div id="actions"></div>
+</div>
+<iframe id="frame" title="Dashboard"></iframe>
+<button id="diagBtn" aria-label="Diagnostica">i</button>
+<pre id="diag"></pre>
+
+<script src="teams-js.min.js"></script>
+<script src="msal-browser.min.js"></script>
+<script>
+// ---- Configurazione del TEST (tenant italiano, dati finti) ----
+const CFG = {
+  clientId: "3faccba6-55d9-4822-9ead-b84be373856a",
+  tenantId: "642722a7-04c5-4487-b085-6edffe92c346",
+  siteHost: "meuita.sharepoint.com",
+  sitePath: "/sites/TeamsShellTest",
+  filePath: "Dashboard_Test.html",          // nella libreria "Documenti"
+  scopes: ["https://graph.microsoft.com/Sites.Read.All"]
+};
+const SITE_URL = "https://" + CFG.siteHost + CFG.sitePath;
+
+// ---- Diagnostica a schermo ----
+const T0 = performance.now();
+const $ = id => document.getElementById(id);
+function log(text) {
+  const line = "+" + ((performance.now() - T0) / 1000).toFixed(2) + "s  " + text;
+  $("diag").textContent += line + "\n";
+  try { console.log(line); } catch (e) {}
+}
+$("diagBtn").onclick = () => { const d = $("diag"); d.style.display = d.style.display === "block" ? "none" : "block"; };
+
+function setMsg(text) { $("msg").textContent = text; }
+function fail(text, err, webUrl) {
+  log("ERRORE: " + text + (err ? " | " + (err.errorCode || err.name || "") + " " + (err.message || err) : ""));
+  $("spin").style.display = "none";
+  setMsg("Non è stato possibile caricare la dashboard. (" + text + ")");
+  const a = $("actions"); a.innerHTML = "";
+  const retry = document.createElement("button"); retry.textContent = "Riprova"; retry.onclick = () => location.reload();
+  const open = document.createElement("button"); open.className = "sec"; open.textContent = "Apri su SharePoint";
+  open.onclick = () => openExternal(webUrl || SITE_URL);
+  a.append(retry, open);
+  $("diag").style.display = "block";
+}
+function openExternal(url) {
+  try { microsoftTeams.app.openLink(url).catch(() => window.open(url, "_blank")); }
+  catch (e) { window.open(url, "_blank"); }
+}
+function withTimeout(promise, ms, label) {
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error(label + " timeout " + ms + "ms")), ms))]);
+}
+
+// ---- 1. Teams ----
+async function initTeams() {
+  await withTimeout(microsoftTeams.app.initialize(), 8000, "Teams initialize");
+  const ctx = await microsoftTeams.app.getContext();
+  log("Teams ok — host: " + (ctx.app && ctx.app.host && ctx.app.host.name) +
+      ", client: " + (ctx.app && ctx.app.host && ctx.app.host.clientType) +
+      ", utente: " + (ctx.user && ctx.user.loginHint));
+  return ctx;
+}
+
+// ---- 2. Token (Nested App Authentication) ----
+let pca = null;
+async function getToken(ctx) {
+  pca = await msal.createNestablePublicClientApplication({
+    auth: { clientId: CFG.clientId, authority: "https://login.microsoftonline.com/" + CFG.tenantId },
+    cache: { cacheLocation: "localStorage" }
+  });
+  log("MSAL pronto (NAA)");
+  const hint = ctx.user && ctx.user.loginHint;
+  const homeId = ctx.user && ctx.user.id && ctx.user.tenant ? ctx.user.id + "." + ctx.user.tenant.id : null;
+  let account = pca.getActiveAccount();
+  if (!account && homeId) account = pca.getAccount({ homeAccountId: homeId });
+  if (!account && hint) account = pca.getAccount({ loginHint: hint });
+  try {
+    const r = account
+      ? await pca.acquireTokenSilent({ scopes: CFG.scopes, account })
+      : await pca.ssoSilent({ scopes: CFG.scopes, loginHint: hint });
+    pca.setActiveAccount(r.account);
+    log("Token ottenuto in silenzio (" + (account ? "acquireTokenSilent" : "ssoSilent") + ")");
+    return r.accessToken;
+  } catch (e) {
+    log("Token silenzioso non riuscito: " + (e.errorCode || e.message));
+    return await askUserToSignIn(hint);
+  }
+}
+function askUserToSignIn(hint) {
+  // Un popup richiede un tocco dell'utente: mostriamo un pulsante.
+  return new Promise((resolve, reject) => {
+    $("spin").style.display = "none";
+    setMsg("Serve una conferma di accesso (solo la prima volta).");
+    const a = $("actions"); a.innerHTML = "";
+    const b = document.createElement("button"); b.textContent = "Accedi";
+    b.onclick = async () => {
+      try {
+        const r = await pca.acquireTokenPopup({ scopes: CFG.scopes, loginHint: hint });
+        pca.setActiveAccount(r.account);
+        log("Token ottenuto con conferma utente (popup)");
+        a.innerHTML = ""; $("spin").style.display = ""; setMsg("Caricamento dashboard…");
+        resolve(r.accessToken);
+      } catch (e) { reject(e); }
+    };
+    a.append(b);
+  });
+}
+
+// ---- 3. File da SharePoint (via Microsoft Graph) ----
+async function graph(url, token) {
+  const r = await fetch(url, { headers: { Authorization: "Bearer " + token } });
+  if (!r.ok) throw new Error("Graph " + r.status + " " + (await r.text()).slice(0, 300));
+  return r.json();
+}
+async function getDashboard(token) {
+  const site = await graph("https://graph.microsoft.com/v1.0/sites/" + CFG.siteHost + ":" + CFG.sitePath, token);
+  log("Sito trovato");
+  const item = await graph("https://graph.microsoft.com/v1.0/sites/" + site.id + "/drive/root:/" + encodeURIComponent(CFG.filePath), token);
+  log("File trovato — " + (item.size / 1048576).toFixed(2) + " MB, versione " + item.eTag);
+
+  // Copia locale: se la versione su SharePoint è la stessa, non si riscarica.
+  const key = location.origin + location.pathname + "__cache?etag=" + encodeURIComponent(item.eTag);
+  let cache = null;
+  try { cache = await caches.open("dashboard"); } catch (e) { log("Cache non disponibile: " + e.message); }
+  if (cache) {
+    const hit = await cache.match(key);
+    if (hit) { log("Dashboard presa dalla copia locale (nessun download)"); return { html: await hit.text(), webUrl: item.webUrl }; }
+  }
+  const t = performance.now();
+  const resp = await fetch(item["@microsoft.graph.downloadUrl"]);
+  if (!resp.ok) throw new Error("Download " + resp.status);
+  const html = await resp.text();
+  log("Scaricata in " + ((performance.now() - t) / 1000).toFixed(2) + "s");
+  if (cache) {
+    try {
+      for (const k of await cache.keys()) await cache.delete(k);   // tiene solo l'ultima versione
+      await cache.put(key, new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } }));
+      log("Copia locale salvata");
+    } catch (e) { log("Salvataggio copia locale non riuscito: " + e.message); }
+  }
+  return { html, webUrl: item.webUrl };
+}
+
+// ---- 4. Visualizzazione ----
+function show(html) {
+  const frame = $("frame");
+  const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  frame.onload = () => {
+    $("splash").style.display = "none";
+    frame.style.display = "block";
+    log("DASHBOARD VISUALIZZATA — totale " + ((performance.now() - T0) / 1000).toFixed(2) + "s");
+  };
+  frame.src = url;
+}
+
+// ---- Avvio ----
+(async function main() {
+  log("Paginetta caricata — " + navigator.userAgent);
+  let ctx, token, dash;
+  try { ctx = await initTeams(); }
+  catch (e) { return fail("questa pagina va aperta dall'app in Teams", e); }
+  try { token = await getToken(ctx); }
+  catch (e) { return fail("accesso non riuscito", e); }
+  try { dash = await getDashboard(token); }
+  catch (e) { return fail("lettura del file da SharePoint non riuscita", e); }
+  setMsg("Apertura…");
+  show(dash.html);
+})();
+</script>
+</body>
+</html>
