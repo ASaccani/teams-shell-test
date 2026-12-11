@@ -163,20 +163,33 @@ async function getDashboard(token) {
 }
 
 // ---- 4. Visualizzazione ----
+// srcdoc come metodo principale (funziona su iOS); Blob URL come riserva.
 function show(html) {
   const frame = $("frame");
-  const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  let done = false;
   frame.onload = () => {
+    if (done || !frame.getAttribute("data-method")) return;
+    done = true;
     $("splash").style.display = "none";
     frame.style.display = "block";
-    log("DASHBOARD VISUALIZZATA — totale " + ((performance.now() - T0) / 1000).toFixed(2) + "s");
+    log("DASHBOARD VISUALIZZATA (" + frame.getAttribute("data-method") + ") — totale " + ((performance.now() - T0) / 1000).toFixed(2) + "s");
   };
-  frame.src = url;
+  frame.setAttribute("data-method", "srcdoc");
+  log("Visualizzazione con srcdoc…");
+  frame.srcdoc = html;
+  setTimeout(() => {
+    if (done) return;
+    log("srcdoc non ha completato in 8s — provo Blob URL");
+    frame.setAttribute("data-method", "blob");
+    frame.removeAttribute("srcdoc");
+    frame.src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    setTimeout(() => { if (!done) fail("la dashboard non si è aperta a schermo"); }, 8000);
+  }, 8000);
 }
 
 // ---- Avvio ----
 (async function main() {
-  log("Paginetta caricata — " + navigator.userAgent);
+  log("Paginetta v2 caricata — " + navigator.userAgent);
   let ctx, token, dash;
   try { ctx = await initTeams(); }
   catch (e) { return fail("questa pagina va aperta dall'app in Teams", e); }
